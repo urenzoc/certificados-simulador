@@ -146,6 +146,7 @@ details.rv .body{padding:0 12px 12px;display:flex;flex-direction:column;gap:10px
 .trans::before{content:"Traducción";display:block;font-family:var(--f-mono);font-size:.68rem;letter-spacing:.1em;text-transform:uppercase;margin-bottom:2px}
 .tro{display:block;color:var(--muted);font-size:.9rem;margin-top:3px;font-style:italic}
 .trerr{font-size:.85rem;color:var(--bad)}
+.origx{margin-top:8px}.origx summary{cursor:pointer;color:var(--muted);font-size:.88rem;padding:4px 0}.origx .expl{margin-top:6px;opacity:.85}.trxmsg{margin:0 0 6px}
 .confirm{border:1px solid var(--warn);background:var(--warn-soft);border-radius:8px;padding:12px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -264,14 +265,44 @@ async function translate(q,after){
   }catch(e){ if(e&&e.code!=='cancelled') trErr[q.id]=ERRS[e&&e.code]||'No se pudo traducir. Inténtalo otra vez.'; }
   busy.delete(q.id); after();
 }
+let TRON=(()=>{try{return localStorage.getItem('sim_tron')==='1'}catch(e){return false}})();
+function setTron(v){TRON=v;try{localStorage.setItem('sim_tron',v?'1':'0')}catch(e){}}
+function ensureTr(q){if(TRON&&!TR[q.id]&&!busy.has(q.id)&&!trErr[q.id])setTimeout(()=>translate(q,explAfter),0)}
 function trButton(q,id){
-  const on=shown.has(q.id)&&TR[q.id];
+  const on=TRON;
   return `<div class="trbar"><button class="btn ghost trbtn" id="${id}" ${busy.has(q.id)?'disabled':''} aria-pressed="${on?'true':'false'}">${busy.has(q.id)?'Traduciendo…':on?'Ocultar traducción':'Ver traducción'}</button>${trErr[q.id]?`<span class="trerr">${esc(trErr[q.id])}</span>`:''}</div>`;
 }
-function trToggle(q,after){ if(shown.has(q.id)&&TR[q.id]){shown.delete(q.id);after()} else translate(q,after) }
-const trQ=q=>shown.has(q.id)&&TR[q.id]?`<div class="trans">${rich(TR[q.id].q)}</div>`:'';
-const trO=(q,k)=>shown.has(q.id)&&TR[q.id]&&TR[q.id].o[k]?`<span class="tro">${esc(TR[q.id].o[k])}</span>`:'';
+function trToggle(q,after){ delete trxErr[q.id]; delete trErr[q.id]; henErr=''; setTron(!TRON); if(TRON&&!TR[q.id])translate(q,after); else after() }
+const trQ=q=>(ensureTr(q),TRON&&TR[q.id])?`<div class="trans">${rich(TR[q.id].q)}</div>`:'';
+const trO=(q,k)=>TRON&&TR[q.id]&&TR[q.id].o[k]?`<span class="tro">${esc(TR[q.id].o[k])}</span>`:'';
 
+let TRX=LS.get('trx',{}), trxBusy=new Set(), trxErr={};
+const isEn=t=>(t.match(/\b(the|is|are|and|to|of|you|that|with|this)\b/gi)||[]).length>(t.match(/\b(el|la|los|las|que|de|es|una|para|con|se)\b/gi)||[]).length;
+const needsTrX=t=>!!t&&t.split(/\n{2,}/).some(isEn);
+async function trLong(t){
+  const parts=t.split(/(\n{2,})/);
+  const out=await Promise.all(parts.map(async p=>{
+    if(!p.trim()||!isEn(p))return p;
+    const ch=[];let cur='';for(const l of p.split('\n')){if(cur&&(cur+'\n'+l).length>1200){ch.push(cur);cur=l}else cur=cur?cur+'\n'+l:l}if(cur)ch.push(cur);
+    const r=[];for(const c of ch)r.push(await tr1(c));return r.join('\n')}));
+  return out.join('');
+}
+function explAfter(){if(view==='q')render();else if(view==='results'&&window.__relist)window.__relist()}
+function explTr(q){
+  if(TRX[q.id]||trxBusy.has(q.id))return;
+  trxBusy.add(q.id);delete trxErr[q.id];
+  trLong(q.expl).then(r=>{TRX[q.id]=r;LS.set('trx',TRX)})
+    .catch(()=>{trxErr[q.id]=navigator.onLine===false?'Sin conexión: traducir la explicación necesita internet.':'No se pudo traducir la explicación. Pulsa de nuevo "Ver traducción" para reintentar.'})
+    .finally(()=>{trxBusy.delete(q.id);explAfter()});
+}
+function explHTML(q){
+  if(!q.expl||!String(q.expl).trim())return '';
+  if(!needsTrX(q.expl))return `<div class="expl">${rich(q.expl)}</div>`;
+  if(!TRON)return `<div class="expl">${rich(q.expl)}</div>`;
+  if(TRX[q.id])return `<div class="expl">${rich(TRX[q.id])}</div><details class="origx"><summary>Ver explicación original (inglés)</summary><div class="expl">${rich(q.expl)}</div></details>`;
+  if(!trxErr[q.id])setTimeout(()=>explTr(q),0);
+  return `<p class="meta trxmsg">${trxErr[q.id]?esc(trxErr[q.id]):'Traduciendo la explicación…'}</p><div class="expl">${rich(q.expl)}</div>`;
+}
 const HELP=EX.help||null;
 const HRX=HELP?HELP.terms.map(t=>({k:t.k,d:t.d,g:!!t.g,re:t.m.map(x=>{if(/^[A-Za-z][\w .-]*$/.test(x))x='\\b'+x+(x.length<=4?'\\b':'');try{return new RegExp(x,'i')}catch(e){return /$^/}})})):[];
 function helpFor(q){
@@ -281,11 +312,29 @@ function helpFor(q){
     .filter(x=>x.s>0).sort((a,b)=>b.s-a.s||a.i-b.i).slice(0,7).map(x=>x.t);
   return {topic:HELP.topics[TOPICS[q.topic]]||'',terms};
 }
+let HEN=LS.get('hen',{}), henBusy=false, henErr='';
+async function toEn(t){
+  try{const r=await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=es&tl=en&dt=t&q='+encodeURIComponent(t));if(!r.ok)throw 0;const j=await r.json();return (j[0]||[]).map(x=>x[0]).join('')}
+  catch(e){const r=await fetch('https://api.mymemory.translated.net/get?langpair=es|en&q='+encodeURIComponent(t.slice(0,480)));const j=await r.json();if(!j||!j.responseData||j.responseStatus!==200)throw new Error('mym');return j.responseData.translatedText}
+}
+function helpEn(list){
+  const need=list.filter(t=>t&&!HEN[t]);
+  if(!need.length||henBusy)return;
+  henBusy=true;henErr='';
+  Promise.all(need.map(t=>toEn(t).then(r=>{HEN[t]=r}).catch(()=>{henErr='x'})))
+    .then(()=>{LS.set('hen',HEN)}).finally(()=>{henBusy=false;if(henErr)henErr=navigator.onLine===false?'Sin conexión: la ayuda en inglés necesita internet.':'No se pudo traducir la ayuda al inglés. Pulsa de nuevo "Ver traducción" para reintentar.';if(view==='q')render()});
+}
 function helpPanel(q){const h=helpFor(q);if(!h)return '';
+  const en=!TRON, title=TOPICS[q.topic];
+  const strs=[title,h.topic,...h.terms.map(t=>t.d)].filter(Boolean);
+  if(en&&!henErr)setTimeout(()=>helpEn(strs),0);
+  const ready=en&&strs.every(t=>HEN[t]);
+  const T=t=>ready?HEN[t]:t;
+  const msg=en&&!ready?`<p class="meta" style="margin:0">${henErr?esc(henErr):'Traduciendo la ayuda al inglés…'}</p>`:'';
   return `<aside class="panel stack helpbox" aria-label="Ayuda"><div class="row" style="justify-content:space-between"><span class="eyebrow">Ayuda</span><button class="btn ghost" id="hclose" style="padding:4px 10px;font-size:.85rem">Cerrar</button></div>
-    <p class="meta" style="margin:0">Contexto para razonar la pregunta; no te da la respuesta.</p>
-    ${h.topic?`<div class="stack" style="gap:6px"><h3>${esc(TOPICS[q.topic])}</h3><p style="margin:0">${esc(h.topic)}</p></div>`:''}
-    ${h.terms.length?`<div class="stack" style="gap:8px"><span class="eyebrow">Conceptos relacionados</span><dl class="hterms">${h.terms.map(t=>`<dt>${esc(t.k)}</dt><dd>${esc(t.d)}</dd>`).join('')}</dl></div>`:''}
+    <p class="meta" style="margin:0">Contexto para razonar la pregunta; no te da la respuesta.</p>${msg}
+    ${h.topic?`<div class="stack" style="gap:6px"><h3>${esc(T(title))}</h3><p style="margin:0">${esc(T(h.topic))}</p></div>`:''}
+    ${h.terms.length?`<div class="stack" style="gap:8px"><span class="eyebrow">Conceptos relacionados</span><dl class="hterms">${h.terms.map(t=>`<dt>${esc(t.k)}</dt><dd>${esc(T(t.d))}</dd>`).join('')}</dl></div>`:''}
   </aside>`}
 function poolFor(c){
   return Q.filter(q=>c.cats.includes(q.cat)&&(c.topics.length===0||c.topics.includes(q.topic))&&(
@@ -417,7 +466,7 @@ function render(){
         if(locked){if(q.ans.includes(k))c+=' right';else if(a.includes(k))c+=' wrong'}
         return `<label class="${c}"><input type="${multi?'checkbox':'radio'}" name="o" value="${k}" ${a.includes(k)?'checked':''} ${locked?'disabled':''}><span class="l">${L[k]}</span><span class="t">${esc(o)}${trO(q,k)}</span></label>`}).join('')}
       </fieldset>
-      ${locked?`<div class="verdict ${isOk(q,a)?'ok':'bad'}">${isOk(q,a)?'Correcto.':'Incorrecto. La respuesta es '+q.ans.map(k=>L[k]).join(', ')+'.'}</div><div class="expl">${rich(q.expl)}</div>`:''}
+      ${locked?`<div class="verdict ${isOk(q,a)?'ok':'bad'}">${isOk(q,a)?'Correcto.':'Incorrecto. La respuesta es '+q.ans.map(k=>L[k]).join(', ')+'.'}</div>${explHTML(q)}`:''}
       <div class="nav"><div class="row">
         <button class="btn" id="prev" ${S.i===0?'disabled':''}>Anterior</button>
         <button class="btn flag" id="flag" aria-pressed="${S.flag[S.i]}">${S.flag[S.i]?'Marcada para revisar':'Marcar para revisar'}</button></div>
@@ -473,7 +522,7 @@ function results(ok,n,score){
       <span class="tag" style="align-self:flex-start">${esc(TOPICS[q.topic])}</span><div class="qtext">${rich(q.text)}</div>${trQ(q)}${trButton(q,'trr'+k)}
       <div class="opts locked">${q.opts.map((o,j)=>o===null?'':`<div class="opt${q.ans.length>1?' multi':''}${q.ans.includes(j)?' right':a.includes(j)?' wrong':''}"><span class="l">${L[j]}</span><span class="t">${esc(o)}${trO(q,j)}</span></div>`).join('')}</div>
       <div class="meta">${a.length?'Tu respuesta: '+a.map(j=>L[j]).sort().join(', '):'Sin responder'} · Correcta: ${q.ans.map(j=>L[j]).join(', ')}</div>
-      <div class="expl">${rich(q.expl)}</div></div></details>`}).join('')||'<p class="meta">No fallaste ninguna. ¡Bien!</p>';
+      ${explHTML(q)}</div></details>`}).join('')||'<p class="meta">No fallaste ninguna. ¡Bien!</p>';
     S.qs.forEach((q,k)=>{const b=document.getElementById('trr'+k);if(b)b.onclick=()=>trToggle(q,relist)});};
   let curAll=false;
   const relist=()=>{if(view!=='results')return;const open=[...document.querySelectorAll('#rvl details')].map(d=>d.open);list(curAll);document.querySelectorAll('#rvl details').forEach((d,i)=>{if(open[i])d.open=true})};
